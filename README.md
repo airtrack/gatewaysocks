@@ -49,6 +49,30 @@ Change device's network settings:
 3. change the subnet mask to `255.255.255.0`
 4. change the DNS(e.g. `8.8.8.8`, or the gateway IP if an upstream DNS is specified)
 
+# HTTP status API
+
+`--netstat` also serves a small HTTP API on the configured address (default `127.0.0.1:3080`). Every endpoint returns a plain-text table by default; append `?format=json` to get JSON.
+
+| Endpoint | Description |
+| --- | --- |
+| `GET /meta` | service, build, and runtime metadata |
+| `GET /netstat` | combined TCP/UDP overview |
+| `GET /netstat/tcp` | TCP connection details |
+| `GET /netstat/udp` | UDP socket counters |
+
+```sh
+curl http://127.0.0.1:3080/netstat
+curl 'http://127.0.0.1:3080/netstat?format=json' | jq
+curl 'http://127.0.0.1:3080/netstat/tcp?format=json' | jq
+curl 'http://127.0.0.1:3080/meta?format=json' | jq
+```
+
+`/netstat?format=json` returns `{"tcp":[...],"udp":[...]}` with the full fields of `/netstat/tcp` and `/netstat/udp`. The protocol-specific JSON endpoints return arrays. Queue and window fields are bytes; `min_rtt_us` and `srtt_us` are microseconds.
+
+`/meta?format=json` reports the service version and build information, the gateway IP/subnet/interface, the SOCKS5 and netstat addresses, the optional upstream DNS, and the OpenTelemetry endpoint, protocol, and export interval.
+
+The API has no authentication. Keep the default loopback binding unless it is placed behind a trusted proxy.
+
 # Status
 `gatewaysocks` was tested on macOS(Apple silicon) and Linux.
 

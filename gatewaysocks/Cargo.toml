@@ -15,6 +15,7 @@ futures = "0.3"
 tokio = { version = "1.38.0", features = ["full"] }
 axum = "0.8.4"
 atomic-time = "0.1"
+serde = { version = "1", features = ["derive"] }
 tabled = "0.20"
 opentelemetry = "0.31.0"
 opentelemetry_sdk = "0.31.0"
@@ -25,6 +26,10 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["smallvec", "fmt", "ansi", "std"] }
 tracing-opentelemetry = "0.32"
 shadow-rs = { version = "2.0.0", default-features = false }
+
+[dev-dependencies]
+serde_json = "1"
+tower = { version = "0.5", features = ["util"] }
 
 [build-dependencies]
 shadow-rs = "2.0.0"

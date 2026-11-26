@@ -4,10 +4,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use atomic_time::AtomicInstant;
-use axum::response::IntoResponse;
-use axum::{Router, routing};
 use clap::Parser;
-use gateway::{tcp, udp};
 use log::info;
 use metrics_exporter_otel::OpenTelemetryRecorder;
 use opentelemetry::KeyValue;
@@ -18,9 +15,7 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::SdkTracerProvider;
 use shadow_rs::shadow;
-use tabled::settings::Style;
-use tabled::{Table, Tabled};
-use tokio::net::{TcpListener, UdpSocket};
+use tokio::net::UdpSocket;
 use tokio::sync::oneshot::{self, Receiver, Sender};
 use tokio::time::sleep_until;
 use tracing_subscriber::layer::SubscriberExt;
@@ -28,11 +23,16 @@ use tracing_subscriber::util::SubscriberInitExt;
 
 shadow!(build);
 
+mod http;
+
 /// Maximum number of events recorded on a single span.
 ///
 /// The OpenTelemetry SDK default is 128 and silently drops anything beyond it,
 /// which truncates exactly the long lived connections a trace is most useful for.
 const MAX_EVENTS_PER_SPAN: u32 = 1024;
+
+/// Interval between two OpenTelemetry metric exports.
+const METRICS_INTERVAL_SECONDS: u64 = 15;
 
 #[derive(Parser)]
 #[command(name = "gatewaysocks", disable_version_flag = true)]
@@ -106,7 +106,7 @@ fn parse_upstream_dns(s: &str) -> Result<SocketAddr, String> {
     })
 }
 
-fn version() -> String {
+pub(crate) fn version() -> String {
     let git_dirty = if build::GIT_CLEAN { "" } else { "*" };
     let build_time = build::BUILD_TIME
         .rsplit_once(' ')
@@ -267,169 +267,6 @@ async fn gateway_tcp_stream(stream: gateway::TcpStream, socks5: SocketAddr) -> s
     Ok(())
 }
 
-async fn gateway_netstat(listen: &str, tcp_stats: tcp::StatsMap, udp_stats: udp::StatsMap) {
-    #[derive(Tabled)]
-    struct SocketEntry {
-        #[tabled(rename = "Proto")]
-        proto: &'static str,
-        #[tabled(rename = "Recv-Q")]
-        recv_queue: usize,
-        #[tabled(rename = "Send-Q")]
-        send_queue: usize,
-        #[tabled(rename = "Source Address")]
-        source: SocketAddrV4,
-        #[tabled(rename = "Destination Address")]
-        destination: SocketAddrV4,
-        #[tabled(rename = "State")]
-        state: &'static str,
-    }
-
-    #[derive(Tabled)]
-    struct TcpSocketEntry {
-        #[tabled(inline)]
-        socket: SocketEntry,
-        #[tabled(rename = "Congestion On")]
-        limited: bool,
-        #[tabled(rename = "Congestion State")]
-        state: &'static str,
-        #[tabled(rename = "Congestion Window")]
-        cwnd: usize,
-        #[tabled(rename = "Congestion Times")]
-        times: usize,
-        #[tabled(rename = "Min-RTT")]
-        min_rtt: usize,
-        #[tabled(rename = "SRTT")]
-        srtt: usize,
-        #[tabled(rename = "Remote Window")]
-        rwnd: usize,
-        #[tabled(rename = "TX Bytes")]
-        tx_bytes: usize,
-        #[tabled(rename = "RX Bytes")]
-        rx_bytes: usize,
-    }
-
-    #[derive(Tabled)]
-    struct UdpSocketEntry {
-        #[tabled(rename = "Source Address")]
-        source: SocketAddrV4,
-        #[tabled(rename = "TX Packets")]
-        tx_packets: usize,
-        #[tabled(rename = "RX Packets")]
-        rx_packets: usize,
-        #[tabled(rename = "TX Bytes")]
-        tx_bytes: usize,
-        #[tabled(rename = "RX Bytes")]
-        rx_bytes: usize,
-    }
-
-    struct StatsState {
-        tcp: tcp::StatsMap,
-        udp: udp::StatsMap,
-    }
-
-    async fn netstat(
-        axum::extract::State(stats): axum::extract::State<Arc<StatsState>>,
-    ) -> impl IntoResponse {
-        let mut entries = Vec::new();
-
-        stats.tcp.for_each(|k, v| {
-            let entry = SocketEntry {
-                proto: "tcp4",
-                recv_queue: v.get_recv_queue(),
-                send_queue: v.get_send_queue(),
-                source: k.source,
-                destination: k.destination,
-                state: v.get_state().to_str(),
-            };
-            entries.push(entry);
-        });
-
-        stats.udp.for_each(|k, _| {
-            let entry = SocketEntry {
-                proto: "udp4",
-                recv_queue: 0,
-                send_queue: 0,
-                source: *k,
-                destination: SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0),
-                state: "",
-            };
-            entries.push(entry);
-        });
-
-        let mut table = Table::new(entries);
-        table.with(Style::empty());
-        table.to_string()
-    }
-
-    async fn netstat_tcp(
-        axum::extract::State(stats): axum::extract::State<Arc<StatsState>>,
-    ) -> impl IntoResponse {
-        let mut entries = Vec::new();
-
-        stats.tcp.for_each(|k, v| {
-            let entry = TcpSocketEntry {
-                socket: SocketEntry {
-                    proto: "tcp4",
-                    recv_queue: v.get_recv_queue(),
-                    send_queue: v.get_send_queue(),
-                    source: k.source,
-                    destination: k.destination,
-                    state: v.get_state().to_str(),
-                },
-                limited: v.get_congestion_limited(),
-                state: v.get_congestion_state().to_str(),
-                cwnd: v.get_congestion_window(),
-                times: v.get_congestion_times(),
-                min_rtt: v.get_min_rtt(),
-                srtt: v.get_srtt(),
-                rwnd: v.get_remote_window(),
-                tx_bytes: v.get_tx_bytes(),
-                rx_bytes: v.get_rx_bytes(),
-            };
-            entries.push(entry);
-        });
-
-        let mut table = Table::new(entries);
-        table.with(Style::empty());
-        table.to_string()
-    }
-
-    async fn netstat_udp(
-        axum::extract::State(stats): axum::extract::State<Arc<StatsState>>,
-    ) -> impl IntoResponse {
-        let mut entries = Vec::new();
-
-        stats.udp.for_each(|k, v| {
-            let entry = UdpSocketEntry {
-                source: *k,
-                tx_packets: v.get_tx_packets(),
-                rx_packets: v.get_rx_packets(),
-                tx_bytes: v.get_tx_bytes(),
-                rx_bytes: v.get_rx_bytes(),
-            };
-            entries.push(entry);
-        });
-
-        let mut table = Table::new(entries);
-        table.with(Style::empty());
-        table.to_string()
-    }
-
-    let stats_state = Arc::new(StatsState {
-        tcp: tcp_stats,
-        udp: udp_stats,
-    });
-
-    let app = Router::new()
-        .route("/netstat", routing::get(netstat))
-        .route("/netstat/tcp", routing::get(netstat_tcp))
-        .route("/netstat/udp", routing::get(netstat_udp))
-        .with_state(stats_state);
-
-    let listener = TcpListener::bind(listen).await.unwrap();
-    axum::serve(listener, app).await.unwrap();
-}
-
 /// Installs the recorder the `gateway` crate reports its metrics through.
 ///
 /// The gateway owns the metrics and emits them with the `metrics` macros, so
@@ -448,7 +285,7 @@ fn gateway_metrics(opentel: &str, resource: Resource) -> SdkMeterProvider {
         .unwrap();
 
     let reader = PeriodicReader::builder(exporter)
-        .with_interval(Duration::from_secs(15))
+        .with_interval(Duration::from_secs(METRICS_INTERVAL_SECONDS))
         .build();
     let meter_provider = SdkMeterProvider::builder()
         .with_resource(resource)
@@ -518,6 +355,15 @@ async fn gateway_serve(
     );
 
     let resource = gateway_resource(iface_name, gateway);
+    let meta = http::ServiceMeta::new(http::RuntimeMeta {
+        gateway_ip: gateway,
+        subnet_mask,
+        interface: iface_name.to_string(),
+        socks5,
+        netstat: netstat.to_string(),
+        upstream_dns,
+        otel: http::OtelMeta::new(opentel, METRICS_INTERVAL_SECONDS),
+    });
 
     // Telemetry is installed before the gateway starts, so that the metrics and
     // the traces of the first packets are not lost. The meter provider is held
@@ -549,7 +395,7 @@ async fn gateway_serve(
             tokio::spawn(gateway_tcp_stream(stream, socks5));
         }
     };
-    let fut_stats = gateway_netstat(netstat, tcp_stats, udp_stats);
+    let fut_stats = http::serve(netstat, tcp_stats, udp_stats, meta);
 
     futures::join!(fut_udp, fut_tcp, fut_stats);
 }
