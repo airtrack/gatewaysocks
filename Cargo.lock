@@ -1718,8 +1718,8 @@ dependencies = [
 
 [[package]]
 name = "socks5"
-version = "0.1.1"
-source = "git+https://github.com/airtrack/sproxy.git?tag=0.1.1#c7a63689f3372a7954c5f34e79dbff6f05dfaea9"
+version = "0.3.0"
+source = "git+https://github.com/airtrack/sproxy.git?tag=0.3.0#cae1d71fcd77db16a56da92bb71bd4ef7b748267"
 dependencies = [
  "tokio",
 ]
