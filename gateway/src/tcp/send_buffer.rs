@@ -175,6 +175,13 @@ impl SendBuffer {
         bytes
     }
 
+    /// Returns the retransmission deadline of the oldest in-flight segment.
+    ///
+    /// Retransmission is intentionally gated on the front segment: without SACK
+    /// (cumulative ACKs only), once it backs off after a retry, later segments
+    /// wait until it is acknowledged (or times out again) rather than wasting
+    /// bandwidth on segments that may already have arrived or while the front is
+    /// still dropping.
     pub(super) fn next_resend_time(&self, rto: Duration) -> Option<Instant> {
         let in_flight = self.in_flight.front()?;
         Some(in_flight.timeout(rto))
@@ -250,7 +257,13 @@ impl SendBuffer {
     }
 }
 
-/// Iterator over in-flight segments that have timed out and need retransmission.
+/// Iterator over the timed-out prefix of in-flight segments.
+///
+/// Stops at the first segment whose timeout has not expired. If a contiguous
+/// burst starting from the front was dropped together, all of them expire
+/// together and are yielded in one pass; once the front segment is retried and
+/// backs off, later segments stay gated behind it until the front is
+/// acknowledged.
 pub(super) struct ResendIterator<'a> {
     index: usize,
     now: Instant,
